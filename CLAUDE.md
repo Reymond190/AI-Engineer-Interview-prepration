@@ -80,6 +80,11 @@ Roadmap in its README: Phase 0 fundamentals (00 GPU roofline, 01 decode/KV math,
 - `common.weight_bytes()` reads exact per-tensor bytes from safetensors headers in the HF cache. Bytes per decode step = layers + lm_head (not the embedding table, vision or MTP).
 - WSL has 7.2 GiB of RAM: vLLM can't mmap the 11 GB `qwen35` checkpoint, so serving runs used `serve.sh qwen3` until `.wslconfig` gets more memory/swap.
 
+### `llm_internals_course/` (how an LLM works, part by part)
+Roadmap in its README: tokenizer → embeddings → attention → RoPE → norms → SwiGLU → GQA → train a mini LLM → sampling → KV cache → load Qwen3-0.6B into from-scratch code and match HF logits (capstone, lesson 12). Planned conventions are the same as `ml_course/`, with env WSL conda `ft`.
+
+- Step 0 is the upstream app `how-llms-work/` (w3cj, Hono + Vite, hand-written TS GPT). It is cloned there and gitignored. Run it on **Windows** with the portable Node in `%LOCALAPPDATA%\Programs\node`, which is not on the persistent PATH, so prepend it per session. Use `pnpm dev`, which serves on :5173 by default.
+
 ### `agent_lab/` (parallel sandboxed agents)
 LangGraph orchestrator: `plan → Send fan-out to N solvers → verify → decide (retry|report)`. See `agent_lab/README.md`.
 

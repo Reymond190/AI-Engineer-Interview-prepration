@@ -44,6 +44,10 @@ ml_course/outputs/
 # inference_course measurements and logs
 inference_course/outputs/
 
+# llm_internals_course: cloned upstream app (own git repo) + outputs
+llm_internals_course/how-llms-work/
+llm_internals_course/outputs/
+
 # Tool caches / editors
 .ruff_cache/
 .mypy_cache/

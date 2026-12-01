@@ -56,8 +56,13 @@
 
 ### Transformer Core
 
-- **Self-attention:** `Attention(Q,K,V) = softmax(QKᵀ / √d_k) · V` (`√d_k` keeps softmax from saturating → healthy gradients)
+- **Self-attention:** `Attention(Q,K,V) = softmax(QKᵀ / √d_k) · V` (`√d_k` keeps softmax from saturating → healthy gradients) (query -  what this token is looking for, key - key is what the each token offers, value - Is whats passed along when there is a match)
+- **attention types:**  (Self-Attention-> every word with every other word), (causal self attention -> works look at only previous words), (cross-attention ->  lets one sequence or data representation attend to a different sequence)
+- **efficiency types:** (Multi-Query (MQA) & Grouped-Query (GQA)) -> Instead of giving every attention head its own Keys and Values, multiple heads share the same Keys and Values.(Sparse Attention) _> each word only looks at a select subset of important or nearby words.
+(Sliding Window Attention) -> only looks at fixed no of neighbouring words.
+(FlashAttention) -> same as standard attention but reorganizes how data moves inside the GPU's fast.
 - **Multi-head:** several attention heads learn different relationships, then concat + project
+- **Multi-Head Latent Attention (MLA):** Rather than just sharing Keys and Values, MLA compresses them into a compact shared bundle (the gray Compressed Latent Projection on the right of the diagram) and unpacks them only when needed.
 - **Positional encoding:** sinusoidal, **RoPE** (rotary relative phase; extended to long context via **NTK-aware scaling / YaRN**), ALiBi
 - **Modern block:** Pre-LN with **RMSNorm** (drops mean-centering, faster) + Attention + **SwiGLU** FFN + residual stream
 - **Complexity:** \(O(n^2)\) compute in sequence length → why long prefill is expensive; effective retrieval degrades well before advertised context limit ("lost in the middle" / Needle-in-a-Haystack)
@@ -72,7 +77,8 @@
 
 ### Modern Architecture & Reasoning Terms
 
-- **Tokenization:** BPE / SentencePiece; ~0.75 words/token in English; larger vocabs (128K–152K) compress text better but inflate the output logits tensor
+- **Tokenization:** BPE / SentencePiece; ~0.75 words/token in English; larger vocabs (128K–152K) compress text better but inflate the output logits tensor & `lm_head` decode bytes
+- **Toy GPT → Modern LLM upgrades:** Learned absolute pos → **RoPE**; Post-LN LayerNorm → **Pre-LN RMSNorm** (residual stream as a shared bus); ReLU → **SwiGLU**; MHA → **GQA + QK-norm** (caps attention-logit growth); tied embeddings; byte-level BPE
 - **KV Cache & Attention variants:**
   - **MQA / GQA:** group query heads to share K/V heads → shrinks KV cache 4–8×
   - **MLA (Multi-head Latent Attention):** compresses KV into a low-rank latent vector (DeepSeek-V2/V3) → huge KV savings
@@ -80,7 +86,16 @@
   - **FlashAttention-2/3:** IO-aware exact tiling in SRAM; avoids writing \(n \times n\) attention matrix to HBM → \(O(n)\) memory, 2–4× faster
 - **MoE (Mixture of Experts):** router activates top-\(k\) FFNs per token → large capacity at small active FLOPs (watch load-balancing loss & VRAM capacity)
 - **Reasoning Models & Test-Time Compute:** emit `<think>` chain-of-thought tokens trained via RLVR; avoid `temperature=0` on thinking models (causes repetition loops); enforce thinking token budgets and reserve thinking mode for planners/critics/judges, not simple routers
-- **Decoding:** greedy, beam search, temperature, top-k, top-p (nucleus), min-p
+- **Init & Decoding sanity:** Random-init LM loss ≈ \(\ln V\) (e.g., vocab 392 → `5.97`; measured `6.05 → 1.38` on 52K-param from-scratch GPT). **Temperature** scales `logits / T` (low \(T\) = sharper/more deterministic, high \(T\) = flatter/more random); **top-k** keeps top \(k\) tokens; **top-p (nucleus)** keeps the smallest token set whose **cumulative probability** \(\ge p\) (not \(p\%\) of token count); **min-p** cuts tokens below `min_p × p_max`
+
+### BERT & Encoder Internals (`llm_internals_course/16`)
+
+- **Encoder vs Decoder:** Same Transformer block (attention + FFN + residual + norm) **without a causal mask** — every token attends left and right, outputting one contextual vector per token (for understanding/embedding/ranking, not left-to-right generation).
+- **Inputs & Normalization:** `token_emb + learned_pos_emb + segment_emb` → **Post-LN** (`x = LN(x + sublayer(x))`, needs warmup, fragile at depth; **ModernBERT** upgrades to Pre-LN + RoPE + GeGLU + 8K ctx + alternating local/global attn). Pair format: `[CLS] A [SEP] B [SEP]`.
+- **MLM 80/10/10 rule:** Sample 15% of tokens → 80% `[MASK]`, 10% random, 10% unchanged. Why 10/10? `[MASK]` never appears at fine-tune/inference time, so keeping real tokens forces good representations everywhere. Trade-off: only 15% of tokens give loss vs 100% in causal LM → **ELECTRA** fixes via replaced-token detection on 100% of tokens.
+- **Pooling & Param Budget:** `[CLS]` + tanh pooler was trained for NSP/classification; **mean pooling** over non-pad tokens wins for sentence embeddings (`sentence-transformers` default). `bert-base` = **109.5M** params: **22% (23.8M)** is the 30,522×768 embedding table; 12 layers × 7.1M (2.4M attn + 4.7M FFN).
+- **Family:** RoBERTa (dynamic mask, no NSP), DistilBERT/MiniLM (distilled), ELECTRA (RTD), DeBERTa (disentangled relative pos), ModernBERT (2024).
+- **Lab proof point:** Built BERT from scratch matching HF `BertModel` to `7e-7` (token states) / `9e-8` (`[CLS]`). On masked palindromes, flipping *only* the mask from bidirectional to causal dropped right-dependent accuracy from `1.00 → 0.047` (chance = `0.05`).
 
 ---
 
@@ -172,6 +187,18 @@ Query → (Route / Rewrite) → Hybrid Retrieve (ACL-filtered) → Cross-Encoder
 | **Retrieval**         | Dense + **BM25 / SPLADE lexical hybrid** (catches exact SKUs, error codes, names) fused via **Reciprocal Rank Fusion (RRF)**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | **Reranking**         | Cross-encoder (`bge-reranker`, Cohere Rerank) or late-interaction (**ColBERT**) on top-50 → top-5 → biggest precision jump                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Query side**        | Query decomposition, HyDE, metadata extraction, **Agentic / Corrective RAG** (grade chunks → rewrite or fall back to web/abstain)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+### Bi-Encoder vs Cross-Encoder vs ColBERT (`llm_internals_course/17`)
+
+| Architecture                                          | When `q` & `d` interact                                                      | Cost per query                                             | Training & Symmetry                                                                                 |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **Bi-Encoder** (`all-MiniLM`, `BGE`, `E5`)            | Separate forward passes; meet only at final cosine/dot                       | **1** encoder pass + ANN lookup (docs pre-encoded offline) | Contrastive (`InfoNCE` / `MNRL` + in-batch & mined hard negatives); **symmetric** `s(q,d) = s(d,q)` |
+| **Cross-Encoder** (`ms-marco-MiniLM`, `bge-reranker`) | Joint `[CLS] q [SEP] d [SEP]` — full token-to-token attention in every layer | **N** forward passes (nothing cacheable; linear in N)      | Pointwise BCE or listwise; **asymmetric**; often distilled as teacher into bi-encoders              |
+| **Late Interaction (**`ColBERT`**)**                  | Precompute 1 vector/doc token; **MaxSim** sum over query tokens              | Fast search, ~100× larger index (1 vec/token)              | Contrastive + distillation; middle ground keeping token detail                                      |
+
+- **Why bi-encoders miss fine distinctions:** Compressing a doc into 1 vector *before* seeing the query loses word-order direction, negation, and who-did-what.
+- **Standard pattern:** Retrieve top-\(k\) (50–200) with hybrid BM25 + bi-encoder → rerank only top-\(k\) with cross-encoder. **Ceiling = retriever's** `recall@k` (reranker cannot recover missed docs).
+- **Lab proof point (MiniLM-L6, 20 queries / 24 docs w/ hard negatives on RTX 5080):** `recall@1`: bi `0.85` vs cross `0.95`; direction/role twins (*"Paris→London"* vs *"London→Paris"*, *"acquired by"* vs *"acquired"*): bi `3/6` (cosines within `0.05`) vs cross `5/6`; latency: bi flat `~8 ms` (`100 → 5,000` docs) vs cross `35 → 183 → 884 ms`; **bi top-5 → cross rerank** matched full cross (`recall@1 0.95`, `MRR 0.975`) in 5 passes instead of 24.
 
 ### Common RAG Failures → Fixes
 
@@ -272,6 +299,12 @@ Query → (Route / Rewrite) → Hybrid Retrieve (ACL-filtered) → Cross-Encoder
 | **Speculative Decoding** | Small draft model / Medusa / EAGLE heads propose \(k\) tokens; target model verifies in **1 forward pass** (lossless, 1.5–2.5× lower TPOT) |
 | **Parallelism** | **Tensor Parallel** (split layer heads/FFN within node over NVLink) vs **Pipeline Parallel** (split layers across nodes) |
 
+### Roofline & Lab Proof Points (`inference_course/00–02`, RTX 5080 16 GB)
+
+- **Roofline:** Attainable FLOP/s = \(\min(\text{peak}, \text{BW} \times \text{AI})\). Measured **889 GB/s** DRAM read, **112 TFLOPS BF16** (vs **384 TFLOPS FP8**, 3.4× for prefill) → ridge **~126 FLOP/byte**. Batch-1 decode has AI ≈ 1 (memory-bound; 8192² BF16 matmul takes `0.18 ms` at `M=1` vs `0.20 ms` at `M=64` — batching is nearly free until `M≈128` or until KV reads outgrow weights).
+- **Exact decode bytes:** `params × bits / 8` undercounts quantized models because BF16 `lm_head` stays unquantized (Qwen3.5-9B w4a16 `lm_head` = **2.03 GB = 25%** of decode bytes; Qwen3-8B-AWQ reads **4.85 GB/step → 182 tok/s ceiling**, measured **120 tok/s = 66% efficiency**).
+- **Serving & goodput:** Prefix cache cut repeated 4K-prompt TTFT `803 → 22 ms` **(37×)**; continuous batching scaled `105 → 419 tok/s` (1→4 streams, flat TPOT), but at 8 streams TTFT spiked `214 ms → 2.6 s` and **goodput collapsed** `1.64 → 0.20 req/s` — optimize **goodput under SLO**, not raw throughput.
+
 ---
 
 ## 7. Multimodal / VLM & Voice AI (Your Differentiators)
@@ -343,7 +376,7 @@ Mic → AEC + VAD + Semantic Turn Detector → Streaming ASR (Faster Whisper) �
 | Reliability / ownership | VLM Invoice HITL pipeline (accounting invariants, retries, L1/L2 queues, audit logs) | **Zero unverified payouts** |
 | Performance optimization | Triton + quantization + batching / KV cache tuning | **Lower GPU cost & p95 latency** |
 | Scale & systems depth | High-concurrency Twisted async TCP server | **100K+ concurrent connections** |
-| Initiative / R&D | Local post-training & sandboxed multi-agent lab (LoRA/DPO/GRPO, LangGraph) | **Measured ablations & eval harnesses** |
+| Initiative / R&D | Local RTX 5080 lab: 5 runnable courses (`ml_course`, `llm_internals_course`, `finetune_course`, `inference_course`, `langgraph_course`) + sandboxed `agent_lab` | **From-scratch parity & measured ablations** |
 
 **STAR:** Situation (1 line) → Task (1 line) → **Action (70% of time — say "I designed / measured / fixed")** → Result (quantified).
 
@@ -359,6 +392,12 @@ Mic → AEC + VAD + Semantic Turn Detector → Streaming ASR (Faster Whisper) �
 - **How does GRPO save memory over PPO?** Replaces PPO's full-size value/critic network with the mean/std reward of \(G\) sampled completions for the same prompt.
 - **What happens on LangGraph** `Command(resume=...)`**?** The interrupted node re-runs from the top; anything before `interrupt()` must be side-effect-free/idempotent.
 - **Why did constrained JSON output give bad answers?** Grammar enforcement hides schema descriptions from the model and forces premature token commitments if `score`/`label` comes before `reasoning`.
+- **Why BERT's 80/10/10 MLM masking?** `[MASK]` never appears at fine-tune/inference time; keeping 10% random + 10% unchanged forces good representations at every position, not just `[MASK]`.
+- **Why do bi-encoders struggle on "Paris→London" vs "London→Paris"?** They compress the whole doc into one vector before seeing the query (and cosine is symmetric); cross-encoders attend query tokens to doc tokens at every layer (`3/6 → 5/6` on direction twins).
+- **What should initial loss be for a randomly initialized LM?** \(\ln V\) (uniform probability \(1/V\) over vocabulary \(V\)); a quick sanity check that tokenization, shapes, and masking aren't broken.
+- **How do temperature and** `top_p` **differ?** Temperature divides logits (`logits / T`: lower = sharper/more deterministic, higher = flatter/more random); `top_p` keeps the smallest set of top tokens whose **cumulative probability** \(\ge p\) (not \(p\%\) of token count).
+- **Why is** `params × bits / 8` **wrong for quantized decode speed?** Embeddings are lookup-only (excluded), while `lm_head` often stays BF16 (25% of decode bytes in Qwen3.5-9B w4a16); measure real tensor bytes from safetensors headers.
+- **Why AdamW instead of Adam + L2?** Under L2-in-Adam, zero-gradient weights get normalized into full-size decay steps and collapse (`4.5e-10` kept in `ml_course/12`), whereas AdamW decouples weight decay uniformly (`0.55` kept).
 - **Cosine vs dot product?** Identical when vectors are L2-normalized; dot product is faster in SIMD/GPU kernels.
 - **How do you handle PII?** Detect/redact pre-LLM (`Presidio` + regex checksums), self-host behind VPC, scrub traces/logs, tokenize reversible entities only when tools need them.
 
@@ -413,11 +452,12 @@ def lora_linear(x: np.ndarray, W: np.ndarray, A: np.ndarray, B: np.ndarray, alph
 | Day | Focus |
 |---|---|
 | 1 | ML fundamentals, metrics & classic algorithms (§1) |
-| 2 | Modern Transformers, RoPE/GQA/MLA, attention & LoRA in NumPy (§2, §12) |
+| 2 | Modern Transformers, BERT/encoder internals, RoPE/GQA/MLA, attention & LoRA in NumPy (§2, §12) |
 | 3 | Post-training deep dive: SFT masking, LoRA/QLoRA math, DPO vs GRPO, forgetting (§3) |
-| 4 | RAG architecture, ACLs, hybrid RRF, LLM-as-judge biases (§4) |
+| 4 | RAG architecture, bi- vs cross-encoder vs ColBERT, ACLs, hybrid RRF, LLM-as-judge biases (§4) |
 | 5 | LangGraph internals, multi-agent failure modes, MCP, sandboxing & agent evals (§5) |
-| 6 | Inference math (KV cache, prefill/decode), VLM invoices & Voice barge-in + 2 mock designs (§6, §7, §8) |
+| 6 | Inference roofline/KV/goodput math, VLM invoices & Voice barge-in + 2 mock designs (§6, §7, §8) |
 | 7 | STAR stories with hard numbers + 60s pitch out loud (§0, §10, §11) |
 
 **Good luck, Joseph! 🚀**
+   
