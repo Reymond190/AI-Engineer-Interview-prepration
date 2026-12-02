@@ -47,7 +47,7 @@
 - **Random Forest** — bagging + feature randomness → lowers variance
 - **Gradient Boosting (XGBoost/LightGBM)** — sequential trees fix residuals → lowers bias; king of tabular data
 - **SVM** — max-margin; kernel trick for non-linear
-- **k-Means** — choose k via elbow/silhouette; sensitive to init and scale
+- **k-Means** — (ASSIGN centroids (K) randomly among group, each in the group will join the closest centroid , UPDATE- move centroid to centre of the group, REPEAT until centroids does not move) choose k via elbow/silhouette; sensitive to init and scale
 - **PCA** — project onto directions of max variance; for dimensionality reduction
 
 ---
