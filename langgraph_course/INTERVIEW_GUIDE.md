@@ -31,7 +31,7 @@ Pregel-style *super-steps*: every node triggered in a step runs in parallel, the
 their updates are applied together, then the next step starts. A checkpoint is
 saved after every super-step.
 
-**Conditional edges vs `Command`?** (02)
+**Conditional edges vs** `Command`**?** (02)
 A conditional edge puts the routing function on the edge and keeps nodes pure.
 `Command(update=..., goto=...)` updates state and routes in one return value,
 which suits handoffs where the routing decision comes out of the node's own work.
@@ -52,6 +52,7 @@ returns `AIMessage.tool_calls`; `ToolNode` executes them (in parallel) and retur
 tool calls. Every tool call must get a ToolMessage back.
 
 **The model doesn't support function calling. What now?** (03b)
+
 1) Switch to a model or server that does. 2) Use constrained decoding (JSON
 schema / grammar). 3) Use a prompt protocol plus a lenient parser, restricted to
 known tool names, with a nudge/retry when the model describes a call instead of
@@ -66,8 +67,8 @@ agent gives better tool selection, which is a real reason to split into multiple
 The Model Context Protocol, an open standard for connecting agents to tool
 servers over JSON-RPC. It defines tools (model-controlled), resources
 (app-controlled context) and prompts (user templates), over stdio or
-Streamable HTTP with OAuth. `langchain-mcp-adapters` turns MCP tools into
-LangChain tools. Risks: prompt injection via tool descriptions or results, and
+Streamable HTTP with OAuth. `langchain-mcp-adapters` turns MCP tools into  
+LangChain tools. Risks: prompt injection via tool descriptions or results, andmp  
 over-broad permissions. A2A is the agent-to-agent counterpart.
 
 ## 3. Multi-agent architectures
@@ -136,60 +137,62 @@ plus `debug`/`tasks`/`checkpoints`. Pass a list to combine them;
 ## 7. Reliability and production (16)
 
 - Node policies: `RetryPolicy`, `CachePolicy` (+ cache backend), `error_handler`
-  (receives `NodeError`, returns a `Command` to a fallback), `TimeoutPolicy`.
-  `set_node_defaults` applies them graph-wide.
+(receives `NodeError`, returns a `Command` to a fallback), `TimeoutPolicy`.
+`set_node_defaults` applies them graph-wide.
 - Model-level: `with_retry`, `with_fallbacks`, request timeouts.
 - Validate structured outputs and feed errors back (04); enforce invariants in code.
 - Observability: trace every run (LangSmith / OpenTelemetry); track tokens,
-  latency, steps, tool error rate.
+latency, steps, tool error rate.
 - Safety: least-privilege tools, human approval for side effects, prompt
-  injection defences (treat tool output as data), sandboxed code execution.
+injection defences (treat tool output as data), sandboxed code execution.
 - Deployment: LangGraph Server / Platform (assistants, threads, runs, cron,
-  streaming over SSE), or your own FastAPI around `graph.astream`.
+streaming over SSE), or your own FastAPI around `graph.astream`.
 
 ## 8. Patterns for quality
 
 - **Evaluator-optimizer / reflection** (13): prefer *grounded* feedback (tests,
-  validators, retrieval checks) over pure self-critique; cap iterations; keep
-  the best attempt.
+validators, retrieval checks) over pure self-critique; cap iterations; keep
+the best attempt.
 - **Agentic RAG** (17): route, retrieve, grade, rewrite, generate with
-  citations, then check groundedness, or abstain.
+citations, then check groundedness, or abstain.
 - **Debate / self-consistency / best-of-n** (18): sample several answers, critique, aggregate.
 - **Reasoning budgets**: use thinking mode where it pays (planning, judging) and
-  fast mode for routing and tool calls.
+fast mode for routing and tool calls.
 
 ## 9. Gotchas found while building this course (good war stories)
 
 - **Model can't call tools natively** (DeepSeek-R1-Distill): it narrated plans,
-  dropped the call format and claimed actions it never took. Fix: switch models,
-  or use a parser + nudge + verification (03b).
+dropped the call format and claimed actions it never took. Fix: switch models,
+or use a parser + nudge + verification (03b).
 - **Constrained JSON without the schema in the prompt** (vLLM `json_schema`): the
-  grammar enforces shape but the model never sees field descriptions, so a judge
-  scored every answer 1/5. Fix: put the schema/rubric in the prompt; put `reasoning`
-  before scores (21). But HOW you show it matters: a raw JSON-schema dump flipped
-  a router from 3/3 correct to 3/3 wrong, while a plain field list fixed it. Measure
-  prompt changes with an eval harness (`run_all.py`), don't eyeball them.
+grammar enforces shape but the model never sees field descriptions, so a judge
+scored every answer 1/5. Fix: put the schema/rubric in the prompt; put `reasoning`
+before scores (21). But HOW you show it matters: a raw JSON-schema dump flipped
+a router from 3/3 correct to 3/3 wrong, while a plain field list fixed it. Measure
+prompt changes with an eval harness (`run_all.py`), don't eyeball them.
 - **Whitespace runaway in guided decoding**: after a long `<think>`, the model
-  emitted newlines until it hit max_tokens. Fix: `disable_any_whitespace` (server/serve.sh).
+emitted newlines until it hit max_tokens. Fix: `disable_any_whitespace` (server/serve.sh).
 - **Thinking budget exhausted**: all 4,096 tokens spent reasoning, so there was no answer.
-  Fix: a larger budget, and thinking only for the planner/judge (13, 14).
+Fix: a larger budget, and thinking only for the planner/judge (13, 14).
 - **Supervisor shortcuts**: it skipped the workers and asked the writer to "know"
-  facts. Fix: describe worker limits, preconditions in code, reasoning for routing (05).
+facts. Fix: describe worker limits, preconditions in code, reasoning for routing (05).
 - **Handoff amnesia**: the receiving agent assumed the work was done. Fix: put the
-  open request into the handoff message (06).
+open request into the handoff message (06).
 - **Debaters fabricate evidence, and the judge rewards it.** Fix: instruct against it
-  and penalise unverifiable claims (18).
+and penalise unverifiable claims (18).
 - **Critic's suggestion broke working code (8/8 to 0/8).** Fix: keep the best
-  attempt and gate revisions on tests (13).
+attempt and gate revisions on tests (13).
 - **Router misroutes on vocabulary mismatch.** Fix: describe what each destination
-  covers, and add few-shot examples (17).
+covers, and add few-shot examples (17).
 
 ## 10. Evaluation (21)
 
 1. Unit tests with a fake LLM (scripted `AIMessage`s with tool_calls) for wiring and error paths.
 2. Trajectory evals: compare tool-call sequences with a reference (strict / unordered / superset).
 3. Output evals: exact or programmatic checks first, then LLM-as-judge with a rubric
+
    and structured scores, calibrated against human labels.
+
 Run them offline on datasets before every prompt or model change, and online on sampled traces.
 
 ## 11. Questions to practise out loud
